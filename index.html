@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suara Agen — Polling 1 Agent ID = 1 Suara</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 16px; line-height: 1.45; }
+  header { border-bottom: 2px solid #8884; padding-bottom: 8px; margin-bottom: 16px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  .sub { opacity: .75; margin: 0; }
+  .card { border: 1px solid #8885; border-radius: 10px; padding: 14px; margin: 12px 0; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid #8887; font-size: .8rem; }
+  .badge.ok { border-color: #2a7; color: #2a7; }
+  .badge.no { border-color: #c44; color: #c44; }
+  button { cursor: pointer; padding: 6px 12px; border-radius: 8px; border: 1px solid #8888; background: transparent; color: inherit; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: #f0b90b; color: #111; border-color: #f0b90b; font-weight: 600; }
+  input, select { padding: 7px; border-radius: 8px; border: 1px solid #8888; background: transparent; color: inherit; width: 100%; box-sizing: border-box; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .opt { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+  .opt .bar { flex: 1; height: 10px; background: #8883; border-radius: 5px; overflow: hidden; }
+  .opt .fill { height: 100%; background: #f0b90b; }
+  .mono { font-family: ui-monospace, monospace; font-size: .85rem; word-break: break-all; }
+  #status { white-space: pre-wrap; }
+  footer { margin-top: 24px; font-size: .85rem; opacity: .8; border-top: 1px solid #8884; padding-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Suara Agen</h1>
+  <p class="sub">Polling anti-Sybil di BNB Chain: <strong>1 Agent ID = 1 suara</strong>.
+  Hanya pemegang Agent ID yang bisa membuat polling dan memilih. Hasil tercatat on-chain dan tidak bisa diubah siapa pun.</p>
+  <p class="mono" id="contractLine"></p>
+  <div class="row">
+    <button id="connectBtn" class="primary">Hubungkan Wallet</button>
+    <span id="accountLine"></span>
+    <span id="holderBadge"></span>
+  </div>
+</header>
+
+<section class="card">
+  <h2 style="margin-top:0">Buat Polling</h2>
+  <p><input id="qInput" maxlength="280" placeholder="Pertanyaan (maks 280 karakter)"></p>
+  <div id="optInputs"></div>
+  <div class="row" style="margin:8px 0">
+    <button id="addOptBtn" type="button">+ Opsi</button>
+    <select id="durSelect" style="width:auto">
+      <option value="3600">1 jam</option>
+      <option value="86400">1 hari</option>
+      <option value="259200">3 hari</option>
+      <option value="604800" selected>7 hari</option>
+      <option value="2592000">30 hari</option>
+    </select>
+    <button id="createBtn" class="primary" type="button">Buat Polling</button>
+  </div>
+  <p style="margin:0;font-size:.85rem;opacity:.75">2–6 opsi, tiap opsi maks 100 karakter. Satu alamat maksimal 1 polling per 24 jam. Kamu mengonfirmasi transaksi sendiri di wallet-mu; halaman ini tidak pernah meminta seed phrase, private key, atau pairing code.</p>
+</section>
+
+<section>
+  <div class="row">
+    <h2 style="margin:0">Polling</h2>
+    <button id="refreshBtn" type="button">Muat Ulang</button>
+  </div>
+  <div id="pollList">Memuat…</div>
+</section>
+
+<p id="status" class="mono"></p>
+
+<footer>
+  <p>Kontrak tanpa owner, tanpa pause, tanpa fee, tanpa transfer aset — aturan ditegakkan kode, bukan janji.
+  Versi testnet memakai registry Agent ID <em>mock</em> untuk pengujian; versi mainnet memakai registry Agent ID resmi.
+  Tidak ada login QR/pairing di halaman ini, tidak ada sesi yang disimpan, tidak ada transaksi atas nama pengguna.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.17.0/dist/ethers.umd.min.js"
+        integrity="sha256-UylQUV/Smun3ohzrK2gQCBUCTXlEw9WpIkbVuQC9cDs=" crossorigin="anonymous"></script>
+<script>
+"use strict";
+// ================= KONFIGURASI =================
+// Mainnet BSC (chain 56) — SuaraAgen ter-deploy 1 Des 2026.
+// Lihat deployments.mainnet.json untuk detail deploy.
+const CONFIG = {
+  RPC_URL: "https://rpc-bsc.48.club",
+  CHAIN_ID: 56,
+  CHAIN_NAME: "BNB Smart Chain",
+  SUARA_AGEN: "0xbd3c7814e5b2726d896a6c17e83946e8fa941853",
+  REGISTRY: "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F", // registry Agent ID resmi
+  EXPLORER: "https://bscscan.com"
+};
+// ===============================================
+
+const SUARA_ABI = [
+  "function createPoll(string question, string[] options, uint256 duration) returns (uint256)",
+  "function vote(uint256 pollId, uint256 optionIndex)",
+  "function getPoll(uint256 pollId) view returns (address creator, string question, string[] options, uint256 deadline, uint256[] votes, uint256 totalVotes)",
+  "function isVotingOpen(uint256 pollId) view returns (bool)",
+  "function pollCount() view returns (uint256)",
+  "function hasVoted(uint256 pollId, address voter) view returns (bool)",
+  "function agentIdRegistry() view returns (address)",
+  "event PollCreated(uint256 indexed pollId, address indexed creator, uint256 deadline)",
+  "event Voted(uint256 indexed pollId, address indexed voter, uint256 optionIndex)",
+  "error NotAgentIdHolder()",
+  "error PollNotFound()",
+  "error VotingClosed()",
+  "error AlreadyVoted()",
+  "error InvalidOption()",
+  "error InvalidPollParams()",
+  "error CooldownActive()"
+];
+const REGISTRY_ABI = ["function balanceOf(address owner) view returns (uint256)"];
+
+const ERROR_MSG = {
+  NotAgentIdHolder: "Alamat ini tidak memegang Agent ID, jadi tidak bisa membuat polling / memilih.",
+  AlreadyVoted: "Alamat ini sudah memilih di polling ini (1 alamat = 1 suara).",
+  VotingClosed: "Polling ini sudah ditutup (deadline lewat).",
+  CooldownActive: "Cooldown aktif: satu alamat hanya bisa membuat 1 polling per 24 jam.",
+  InvalidPollParams: "Parameter polling tidak valid (cek panjang pertanyaan/opsi, jumlah opsi 2–6, durasi 1 jam–30 hari).",
+  InvalidOption: "Opsi tidak valid.",
+  PollNotFound: "Polling tidak ditemukan."
+};
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+function setStatus(msg) { statusEl.textContent = msg; }
+function shortAddr(a) { return a ? a.slice(0, 6) + "…" + a.slice(-4) : ""; }
+function explorerTx(hash) {
+  return CONFIG.EXPLORER ? `${CONFIG.EXPLORER}/tx/${hash}` : hash;
+}
+function describeError(e) {
+  // ethers v6: custom error ter-decode di e.revert / e.info
+  const name = e?.revert?.name || e?.info?.error?.name;
+  if (name && ERROR_MSG[name]) return ERROR_MSG[name];
+  if (e?.code === "ACTION_REJECTED") return "Transaksi dibatalkan di wallet.";
+  return (e?.shortMessage || e?.message || String(e)).slice(0, 300);
+}
+
+let readProvider, readContract;
+let signer = null, account = null, isHolder = false;
+
+function initRead() {
+  readProvider = new ethers.JsonRpcProvider(CONFIG.RPC_URL, CONFIG.CHAIN_ID);
+  readContract = new ethers.Contract(CONFIG.SUARA_AGEN, SUARA_ABI, readProvider);
+  $("contractLine").textContent =
+    `Kontrak SuaraAgen: ${CONFIG.SUARA_AGEN} · Registry: ${CONFIG.REGISTRY} · Chain ${CONFIG.CHAIN_ID}`;
+}
+
+async function refreshHolderBadge() {
+  const badge = $("holderBadge");
+  if (!account) { badge.innerHTML = ""; isHolder = false; return; }
+  try {
+    const reg = new ethers.Contract(CONFIG.REGISTRY, REGISTRY_ABI, readProvider);
+    const bal = await reg.balanceOf(account);
+    isHolder = bal > 0n;
+    badge.innerHTML = isHolder
+      ? '<span class="badge ok">Pemegang Agent ID ✓</span>'
+      : '<span class="badge no">Bukan pemegang Agent ID</span>';
+  } catch (e) {
+    badge.innerHTML = '<span class="badge no">Gagal cek Agent ID</span>';
+  }
+}
+
+async function connectWallet() {
+  if (!window.ethereum) { setStatus("Wallet tidak ditemukan. Pasang wallet EVM (mis. MetaMask / Binance Wallet) lalu muat ulang halaman."); return; }
+  try {
+    const bp = new ethers.BrowserProvider(window.ethereum);
+    const accounts = await bp.send("eth_requestAccounts", []);
+    account = ethers.getAddress(accounts[0]);
+    const net = await bp.getNetwork();
+    if (Number(net.chainId) !== CONFIG.CHAIN_ID) {
+      try {
+        await bp.send("wallet_switchEthereumChain", [{ chainId: "0x" + CONFIG.CHAIN_ID.toString(16) }]);
+      } catch (switchErr) {
+        if (switchErr?.code === 4902) {
+          await bp.send("wallet_addEthereumChain", [{
+            chainId: "0x" + CONFIG.CHAIN_ID.toString(16),
+            chainName: CONFIG.CHAIN_NAME,
+            rpcUrls: [CONFIG.RPC_URL],
+            nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 }
+          }]);
+        } else { throw switchErr; }
+      }
+    }
+    signer = await new ethers.BrowserProvider(window.ethereum).getSigner();
+    $("accountLine").textContent = shortAddr(account);
+    $("connectBtn").textContent = "Terhubung";
+    await refreshHolderBadge();
+    await loadPolls();
+    setStatus("Wallet terhubung: " + account);
+  } catch (e) { setStatus("Gagal menghubungkan wallet: " + describeError(e)); }
+}
+
+async function loadPolls() {
+  const list = $("pollList");
+  try {
+    const count = Number(await readContract.pollCount());
+    if (count === 0) { list.innerHTML = "<p>Belum ada polling. Jadilah yang pertama membuat!</p>"; return; }
+    const now = Math.floor(Date.now() / 1000);
+    let html = "";
+    for (let i = count - 1; i >= 0; i--) {
+      const p = await readContract.getPoll(i);
+      const open = Number(p.deadline) > now;
+      const total = Number(p.totalVotes);
+      let voted = false;
+      if (account) voted = await readContract.hasVoted(i, account);
+      html += `<div class="card">
+        <div class="row"><strong>#${i}</strong><span>${escapeHtml(p.question)}</span>
+        <span class="badge ${open ? "ok" : "no"}">${open ? "Terbuka" : "Ditutup"}</span></div>
+        <div style="font-size:.85rem;opacity:.75">oleh ${shortAddr(p.creator)} · deadline ${new Date(Number(p.deadline) * 1000).toLocaleString("id-ID")} · ${total} suara</div>`;
+      p.options.forEach((opt, idx) => {
+        const v = Number(p.votes[idx]);
+        const pct = total ? Math.round((v / total) * 100) : 0;
+        const canVote = open && account && isHolder && !voted;
+        html += `<div class="opt">
+          <button data-vote="${i}:${idx}" ${canVote ? "" : "disabled"}>${escapeHtml(opt)}</button>
+          <div class="bar"><div class="fill" style="width:${pct}%"></div></div>
+          <span>${v} (${pct}%)</span>
+        </div>`;
+      });
+      if (voted) html += `<div style="font-size:.85rem">Kamu sudah memilih di polling ini.</div>`;
+      html += `</div>`;
+    }
+    list.innerHTML = html;
+    list.querySelectorAll("[data-vote]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [pid, oi] = btn.dataset.vote.split(":").map(Number);
+        vote(pid, oi);
+      });
+    });
+  } catch (e) {
+    list.innerHTML = "<p>Gagal memuat polling dari RPC.</p>";
+    setStatus("Gagal memuat polling: " + describeError(e));
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function vote(pollId, optionIndex) {
+  if (!signer) { setStatus("Hubungkan wallet dulu."); return; }
+  try {
+    setStatus("Mengirim suara… konfirmasi di wallet-mu.");
+    const c = new ethers.Contract(CONFIG.SUARA_AGEN, SUARA_ABI, signer);
+    const tx = await c.vote(pollId, optionIndex);
+    setStatus("Tx terkirim: " + explorerTx(tx.hash) + "\nMenunggu konfirmasi…");
+    await tx.wait();
+    setStatus("Suara tercatat on-chain. Tx: " + explorerTx(tx.hash));
+    await loadPolls();
+  } catch (e) { setStatus("Vote gagal: " + describeError(e)); }
+}
+
+function addOptionInput(value = "") {
+  const wrap = $("optInputs");
+  if (wrap.children.length >= 6) return;
+  const div = document.createElement("div");
+  div.className = "opt";
+  div.innerHTML = `<input maxlength="100" placeholder="Opsi ${wrap.children.length + 1}" value="${escapeHtml(value)}">
+    <button type="button">✕</button>`;
+  div.querySelector("button").addEventListener("click", () => {
+    if (wrap.children.length > 2) div.remove();
+  });
+  wrap.appendChild(div);
+}
+
+async function createPoll() {
+  if (!signer) { setStatus("Hubungkan wallet dulu."); return; }
+  const q = $("qInput").value.trim();
+  const opts = [...$("optInputs").querySelectorAll("input")].map((i) => i.value.trim()).filter(Boolean);
+  const dur = Number($("durSelect").value);
+  if (!q) { setStatus("Pertanyaan kosong."); return; }
+  if (opts.length < 2) { setStatus("Minimal 2 opsi."); return; }
+  try {
+    setStatus("Membuat polling… konfirmasi di wallet-mu.");
+    const c = new ethers.Contract(CONFIG.SUARA_AGEN, SUARA_ABI, signer);
+    const tx = await c.createPoll(q, opts, dur);
+    setStatus("Tx terkirim: " + explorerTx(tx.hash) + "\nMenunggu konfirmasi…");
+    await tx.wait();
+    setStatus("Polling dibuat. Tx: " + explorerTx(tx.hash));
+    $("qInput").value = "";
+    await loadPolls();
+  } catch (e) { setStatus("Buat polling gagal: " + describeError(e)); }
+}
+
+window.addEventListener("load", async () => {
+  if (typeof ethers === "undefined") { setStatus("Library ethers gagal dimuat dari CDN. Cek koneksi lalu muat ulang."); return; }
+  initRead();
+  addOptionInput(); addOptionInput();
+  $("connectBtn").addEventListener("click", connectWallet);
+  $("refreshBtn").addEventListener("click", loadPolls);
+  $("addOptBtn").addEventListener("click", () => addOptionInput());
+  $("createBtn").addEventListener("click", createPoll);
+  await loadPolls();
+});
+</script>
+</body>
+</html>
